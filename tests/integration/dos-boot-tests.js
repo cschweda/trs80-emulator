@@ -29,10 +29,12 @@ function bootSystem(dosId) {
   return system;
 }
 
-const onScreen = (system, text) =>
+// Shared with other DOS-world acceptance tests (two-drive-tests.js) —
+// exported the way disk-image-tests.js exports buildJV1.
+export const onScreen = (system, text) =>
   system.screenText().join("\n").includes(text);
 
-function runUntil(system, text, maxSeconds = 10) {
+export function runUntil(system, text, maxSeconds = 10) {
   const slice = Math.round(CPU_CLOCK_HZ / 20);
   for (let i = 0; i < maxSeconds * 20; i++) {
     if (onScreen(system, text)) return true;
@@ -43,7 +45,7 @@ function runUntil(system, text, maxSeconds = 10) {
 
 // DOS keyboard drivers scan on the 30 Hz heartbeat, not the ROM's tight
 // poll — hold keys far longer than system.typeText does for BASIC.
-function dosType(system, text) {
+export function dosType(system, text) {
   let seq = 0;
   for (const ch of text) {
     const key = ch === "\n" ? "Enter" : ch;

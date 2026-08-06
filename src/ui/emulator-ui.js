@@ -454,8 +454,12 @@ window.menuMountDisk = async function (driveNumber) {
     if (el) {
       el.textContent = `${driveNumber}: ${picked.name} (${image.format}, ${image.trackCount()} trk)`;
     }
+    // Drive 0 is the boot drive; drive 1 is a data disk a running DOS
+    // can use immediately — no reset wanted or needed.
     setEmulatorStatus(
-      `Drive ${driveNumber}: ${picked.name} mounted — press RESET to boot`
+      driveNumber === 0
+        ? `Drive 0: ${picked.name} mounted — press RESET to boot`
+        : `Drive ${driveNumber}: ${picked.name} mounted — try DIR :${driveNumber} at the DOS prompt`
     );
   } catch (err) {
     setEmulatorStatus(`Could not mount ${picked.name}: ${err.message}`);
