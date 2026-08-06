@@ -14,6 +14,7 @@ import {
   fastLoadBasic,
   fastLoadSystem,
 } from "@peripherals/cas-format.js";
+import { casToPulses, ensureLeader } from "@peripherals/cassette-tape.js";
 import { parseCmd, fastLoadCmd } from "@peripherals/cmd-format.js";
 import { DiskImage } from "@peripherals/disk-image.js";
 import { SoundDriver } from "@peripherals/sound.js";
@@ -288,7 +289,10 @@ window.toggleMachineMenu = function (forceClose = false) {
   const open = forceClose ? false : panel.hidden;
   panel.hidden = !open;
   button.setAttribute("aria-expanded", String(open));
-  if (open) refreshPrinterMenu(); // LPRINTs land while the menu is closed
+  if (open) {
+    refreshPrinterMenu(); // LPRINTs land while the menu is closed
+    refreshCassetteMenu(); // ...and tapes play/record while it's closed
+  }
 };
 
 // Close the menu when clicking anywhere outside it. Every click is also
@@ -760,17 +764,81 @@ window.toggleSound = function () {
   window.toggleMachineMenu(true);
 };
 
-window.menuCassette = function (motorOn) {
-  const statusEl = document.getElementById("menu-cassette-status");
-  if (!emulator.system) return;
+function refreshCassetteMenu() {
+  const el = document.getElementById("menu-cassette-status");
+  if (!el || !emulator.system) return;
   const cassette = emulator.system.io.cassette;
-  cassette.control(motorOn ? 0x01 : 0x00);
-  if (statusEl) {
-    const tape = cassette.tapeData?.length
-      ? `tape: ${cassette.tapeData.length} bytes`
-      : "no tape loaded";
-    statusEl.textContent = `Motor ${motorOn ? "ON" : "OFF"} — ${tape}`;
+  const parts = [`Motor ${cassette.motorOn ? "ON" : "OFF"}`];
+  const progress = cassette.progress();
+  if (progress !== null) {
+    parts.push(`tape at ${Math.round(progress * 100)}%`);
+  } else if (cassette.tapeData?.length) {
+    parts.push(`tape: ${cassette.tapeData.length} bytes`);
+  } else {
+    parts.push("no tape");
   }
+  const recorded = cassette.recordLog.length;
+  el.textContent =
+    parts.join(" — ") + (recorded ? ` · recorder: ${recorded} edges` : "");
+}
+
+window.menuCassette = function (motorOn) {
+  if (!emulator.system) return;
+  emulator.system.io.cassette.control(
+    motorOn ? 0x01 : 0x00,
+    emulator.system.cpu.cycles
+  );
+  refreshCassetteMenu();
+};
+
+/**
+ * Mount a .cas as a REAL tape: pulses on the port, played against the
+ * CPU clock while the ROM runs the motor. The user types CLOAD (or
+ * SYSTEM) themselves — that's the point. Turbo makes long tapes
+ * bearable, exactly like a tape drive with a fast-forward ear.
+ */
+window.menuInsertTape = async function () {
+  window.toggleMachineMenu(true);
+  if (!emulator.system) return;
+  const picked = await readPickedFile("cas-file");
+  if (!picked) return;
+  // The tape's own leader names its rate: 0x00 leader = 500 baud (the
+  // L answer at Cass?), 0x55 = 1500 (the Model III default H). Bare
+  // streams get a leader synthesized so the ROM has something to hunt.
+  const baud = picked.bytes[0] === 0x00 ? 500 : 1500;
+  const bytes = ensureLeader(picked.bytes, baud);
+  emulator.system.io.cassette.insertPulseTape(casToPulses(bytes, baud));
+  refreshCassetteMenu();
+  setEmulatorStatus(
+    baud === 1500
+      ? `Tape "${picked.name}" inserted — type CLOAD (BASIC) or SYSTEM (ML) to load in real time`
+      : `Tape "${picked.name}" inserted — a 500-baud tape needs the L answer at Cass?, then CLOAD`
+  );
+};
+
+window.menuRewindTape = function () {
+  if (!emulator.system) return;
+  emulator.system.io.cassette.rewindPulseTape();
+  refreshCassetteMenu();
+  setEmulatorStatus("Tape rewound");
+};
+
+window.menuExportTape = function () {
+  window.toggleMachineMenu(true);
+  if (!emulator.system) return;
+  const recorded = emulator.system.io.cassette.recordedCas();
+  if (!recorded.bytes.length) {
+    setEmulatorStatus(
+      "Nothing recorded yet — CSAVE writes the tape the recorder captures"
+    );
+    return;
+  }
+  downloadBytes("trs80-csave.cas", recorded.bytes);
+  setEmulatorStatus(
+    `Recorded tape exported (${recorded.bytes.length} bytes${
+      recorded.baud ? `, ${recorded.baud} baud` : ""
+    })`
+  );
 };
 
 function stepMachine(now) {

@@ -1,6 +1,21 @@
 /**
  * TRS-80 Model III Cassette Interface
+ *
+ * Two personalities share this deck:
+ *
+ *   - The byte-level tape (tapeData/readByte/simulate*) that the fast
+ *     loaders and legacy phase consoles use.
+ *
+ *   - The pulse-level deck for the REAL port-0xFF path: a pulse tape
+ *     (transition times from cassette-tape.js) plays against the CPU
+ *     clock while the ROM holds the motor relay on, setting the input
+ *     latch on every transition; any port-0xFF write clears the latch
+ *     (the Model III's latch circuit). Output transitions written
+ *     while the motor runs are recorded, and recordedCas() decodes
+ *     them back into a .cas byte stream — a real CSAVE capture.
  */
+
+import { pulsesToBytes } from "@peripherals/cassette-tape.js";
 
 export class CassetteSystem {
   constructor() {
@@ -12,11 +27,118 @@ export class CassetteSystem {
     this.tapePosition = 0;
     this.tapeLength = 0;
 
+    // Pulse deck: playback
+    this.pulseTape = null; // transition times (tape-relative T-states)
+    this.pulsePos = 0;
+    this.playClock = 0; // tape time elapsed while the motor has been on
+    this.lastCycle = 0;
+    this.inputLevel = false; // the square wave's current polarity (bit 0)
+    this.pulseLatch = false; // rising-edge latch (bit 7, OUT-0xFF resets)
+    this.risePending = false; // edges since last consume, by direction
+    this.fallPending = false;
+
+    // Pulse deck: recording (port-0xFF output transitions, cycle-stamped)
+    this.recordLog = [];
+    this.RECORD_LIMIT = 400000;
+    this.restoredRecording = null; // decoded bytes carried in by a save state
+
     this.BUFFER_ADDRESS = 0x4300;
     this.BUFFER_SIZE = 256;
 
     this.onLoadComplete = null;
     this.onSaveComplete = null;
+  }
+
+  /** Advance the playback clock to `cycles`, playing due transitions:
+   * each one flips the input level and marks an edge event. */
+  _advance(cycles) {
+    if (this.motorOn && cycles > this.lastCycle) {
+      this.playClock += cycles - this.lastCycle;
+    }
+    this.lastCycle = cycles;
+    if (this.pulseTape && this.motorOn) {
+      while (
+        this.pulsePos < this.pulseTape.length &&
+        this.pulseTape[this.pulsePos] <= this.playClock
+      ) {
+        this.pulsePos++;
+        this.inputLevel = !this.inputLevel;
+        if (this.inputLevel) {
+          this.risePending = true;
+          this.pulseLatch = true;
+        } else {
+          this.fallPending = true;
+        }
+      }
+    }
+  }
+
+  /** Mount a pulse tape (casToPulses output), rewound. */
+  insertPulseTape(times) {
+    this.pulseTape = times;
+    this.pulsePos = 0;
+    this.playClock = 0;
+    this.inputLevel = false;
+    this.pulseLatch = false;
+    this.risePending = false;
+    this.fallPending = false;
+  }
+
+  rewindPulseTape() {
+    this.pulsePos = 0;
+    this.playClock = 0;
+    this.inputLevel = false;
+    this.pulseLatch = false;
+    this.risePending = false;
+    this.fallPending = false;
+  }
+
+  /** The tape signal's current level (port 0xFF bit 0). */
+  tapeLevel(cycles) {
+    this._advance(cycles);
+    return this.inputLevel;
+  }
+
+  /** Any OUT (0xFF) resets the pulse latch (the 500-baud reader's ack). */
+  clearPulseLatch(cycles) {
+    this._advance(cycles);
+    this.pulseLatch = false;
+  }
+
+  /** Edge events since the last consume, by direction. */
+  consumeEdges(cycles) {
+    this._advance(cycles);
+    const edges = { rise: this.risePending, fall: this.fallPending };
+    this.risePending = false;
+    this.fallPending = false;
+    return edges;
+  }
+
+  /** Log an output level change while the motor runs (CSAVE's tape). */
+  recordTransition(cycles, level) {
+    if (!this.motorOn) return;
+    if (this.recordLog.length < this.RECORD_LIMIT) {
+      this.recordLog.push({ t: cycles, level });
+    }
+  }
+
+  /**
+   * Decode whatever CSAVE recorded into .cas bytes.
+   * @returns {{bytes: Uint8Array, baud: 500|1500|null}}
+   */
+  recordedCas() {
+    if (this.recordLog.length) {
+      return pulsesToBytes(this.recordLog.map((r) => r.t));
+    }
+    if (this.restoredRecording) {
+      return { bytes: this.restoredRecording, baud: null };
+    }
+    return { bytes: new Uint8Array(0), baud: null };
+  }
+
+  /** Playback position 0..1, or null when no pulse tape is mounted. */
+  progress() {
+    return this.pulseTape?.length ? this.pulsePos / this.pulseTape.length : null;
   }
 
   loadTape(programData) {
@@ -89,7 +211,8 @@ export class CassetteSystem {
     return status;
   }
 
-  control(value) {
+  control(value, cycles = 0) {
+    this._advance(cycles); // settle the old motor state's clock first
     this.motorOn = (value & 0x01) !== 0;
 
     if (this.motorOn) {
@@ -116,9 +239,17 @@ export class CassetteSystem {
     this.tapeData = null;
     this.tapePosition = 0;
     this.tapeLength = 0;
+    this.pulseTape = null;
+    this.pulsePos = 0;
+    this.playClock = 0;
+    this.inputLevel = false;
+    this.pulseLatch = false;
+    this.risePending = false;
+    this.fallPending = false;
     this.motorOn = false;
     this.playing = false;
     this.recording = false;
+    // The recording is the recorder's own cassette — eject leaves it
   }
 }
 

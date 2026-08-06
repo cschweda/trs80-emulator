@@ -914,7 +914,16 @@
             <div class="menu-separator" role="separator"></div>
             <div class="menu-heading">Cassette</div>
             <button role="menuitem" onclick="menuLoadCas()">
-              Load .cas &amp; run…
+              Load .cas &amp; run (instant)…
+            </button>
+            <button role="menuitem" onclick="menuInsertTape()">
+              Insert .cas for real-time CLOAD…
+            </button>
+            <button role="menuitem" onclick="menuRewindTape()">
+              Rewind tape
+            </button>
+            <button role="menuitem" onclick="menuExportTape()">
+              Export recorded tape (.cas)
             </button>
             <button role="menuitem" onclick="menuCassette(true)">
               Play (motor on)

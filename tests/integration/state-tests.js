@@ -140,6 +140,27 @@ describe("Save states", () => {
     expect(c.io.printer.length).toBe(0);
   });
 
+  it("carries a CSAVE recording across the round-trip as decoded bytes", () => {
+    const a = new TRS80System({ romData });
+    a.cpu.strictMode = true;
+    a.reset();
+    bootToReady(a);
+    a.typeText('10 PRINT "REC"\n');
+    a.io.cassette.recordLog = [];
+    a.typeText('CSAVE"R"\n');
+    a.runSeconds(20);
+    expect(a.io.cassette.recordedCas().bytes.length).toBeGreaterThan(200);
+
+    const state = jsonRoundTrip(serializeState(a));
+    const b = new TRS80System({ romData });
+    b.cpu.strictMode = true;
+    restoreState(b, state);
+    const rec = b.io.cassette.recordedCas();
+    expect(Array.from(rec.bytes)).toEqual(
+      Array.from(a.io.cassette.recordedCas().bytes)
+    );
+  });
+
   it("rejects states from another machine or version", () => {
     const system = new TRS80System({ romData });
     expect(() => restoreState(system, { machine: "c64" })).toThrow(

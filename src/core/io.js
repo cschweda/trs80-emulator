@@ -23,6 +23,13 @@ import { FDC1793 } from "@peripherals/fdc-wd1793.js";
 import { Printer } from "@peripherals/printer.js";
 
 export const RTC_IRQ_BIT = 0x04;
+// Cassette-edge interrupt sources (from the ROM's ISR at 0x35C2: E0
+// bit 0 dispatches to a handler expecting one input level, bit 1 the
+// other; each reads the level back from port 0xFF bit 0). The 1500-baud
+// reader masks in rises only (0xE0 write = 0x01) and counts full
+// cycles between interrupts.
+export const CASSETTE_RISE_IRQ_BIT = 0x01;
+export const CASSETTE_FALL_IRQ_BIT = 0x02;
 
 // NMI mask/status bits (port 0xE4)
 export const NMI_INTRQ_BIT = 0x80;
@@ -90,7 +97,10 @@ export class IOSystem {
           this.modeRegister = value & 0xff;
           // Mode register bit 1 drives the cassette motor relay;
           // CassetteSystem.control expects the motor state in bit 0.
-          this.cassette.control((value >> 1) & 0x01);
+          this.cassette.control(
+            (value >> 1) & 0x01,
+            this.getCycles ? this.getCycles() : 0
+          );
           if (changed && this.onModeWrite) {
             this.onModeWrite(this.modeRegister);
           }
@@ -161,18 +171,38 @@ export class IOSystem {
       });
     }
 
-    // 0xFF: cassette data port. Level changes are the Model III's only
-    // sound source, so they're logged for the audio driver.
+    // 0xFF: cassette data port. Reads return the input latch in bit 7
+    // (set by tape transitions while the motor runs); ANY write clears
+    // the latch — that's the Model III's latch circuit, and it's how
+    // the ROM's read routines re-arm between pulses. Output level
+    // changes are the machine's only sound source, so they're logged
+    // for the audio driver, and they double as the recording the deck
+    // can decode back into a .cas.
     this.portHandlers.set(0xff, {
-      read: () => 0x00, // bit 7 = tape input; no signal without a tape playing
+      read: () => {
+        const cycles = this.getCycles ? this.getCycles() : 0;
+        // Two input bits, straight from the ROM's own readers:
+        //   bit 0 — the tape signal's live LEVEL (the 1500-baud ISR
+        //           does IN A,(0xFF) / AND 0x01 / CP E per edge);
+        //   bit 7 — a rising-edge PULSE LATCH (the 500-baud reader
+        //           polls it with RLA and resets it by OUT (0xFF),A).
+        // Reading also acks the edge interrupt sources: the ISR reads
+        // 0xE0 then 0xFF and nothing else.
+        this.intLatch &= ~(CASSETTE_RISE_IRQ_BIT | CASSETTE_FALL_IRQ_BIT);
+        const level = this.cassette.tapeLevel(cycles);
+        return (this.cassette.pulseLatch ? 0x80 : 0x00) | (level ? 0x01 : 0x00);
+      },
       write: (value) => {
+        const cycles = this.getCycles ? this.getCycles() : 0;
         const level = value & 0x03;
         if (level !== this.cassetteOut) {
           this.cassetteOut = level;
           if (this.getCycles && this.soundLog.length < this.SOUND_LOG_LIMIT) {
-            this.soundLog.push({ t: this.getCycles(), level });
+            this.soundLog.push({ t: cycles, level });
           }
+          this.cassette.recordTransition(cycles, level);
         }
+        this.cassette.clearPulseLatch(cycles);
       },
     });
   }
@@ -199,6 +229,15 @@ export class IOSystem {
 
   /** True when an enabled interrupt source is pending. */
   pendingInterrupt() {
+    // The cassette edge is a live source: advance the pulse deck to
+    // "now" so an edge that just played raises the latch bit without
+    // waiting for a port access. Guarded, so machines without a tape
+    // playing pay one property check.
+    if (this.cassette.pulseTape && this.cassette.motorOn && this.getCycles) {
+      const edges = this.cassette.consumeEdges(this.getCycles());
+      if (edges.rise) this.intLatch |= CASSETTE_RISE_IRQ_BIT;
+      if (edges.fall) this.intLatch |= CASSETTE_FALL_IRQ_BIT;
+    }
     return (this.intLatch & this.intMask) !== 0;
   }
 

@@ -101,6 +101,14 @@ export function serializeState(system) {
       tape: io.cassette.tapeData ? toBase64(io.cassette.tapeData) : null,
       position: io.cassette.tapePosition,
       motorOn: io.cassette.motorOn,
+      // The CSAVE recording travels as its DECODED .cas bytes (small);
+      // a pulse tape mid-play is deliberately not serialized — pulse
+      // streams are hundreds of KB and re-inserting a tape is one
+      // menu click.
+      recorded: (() => {
+        const rec = io.cassette.recordedCas();
+        return rec.bytes.length ? toBase64(rec.bytes) : null;
+      })(),
     },
     printer: { bytes: [...io.printer.bytes] },
     disks: [],
@@ -169,6 +177,11 @@ export function restoreState(system, state) {
     io.cassette.tapePosition = state.cassette.position;
   }
   io.cassette.motorOn = state.cassette.motorOn;
+  io.cassette.recordLog = [];
+  io.cassette.restoredRecording = state.cassette.recorded
+    ? fromBase64(state.cassette.recorded)
+    : null;
+  io.cassette.lastCycle = cpu.cycles; // don't let playClock leap on resume
 
   fdc.drives = [null, null, null, null];
   for (const entry of state.disks) {

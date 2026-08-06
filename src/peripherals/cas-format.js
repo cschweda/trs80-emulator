@@ -36,11 +36,12 @@ export function parseCas(bytes) {
     throw new Error("Not a .cas image: too short");
   }
 
-  // Skip the leader (0x00 or 0x55 bytes) up to the 0xA5 sync byte. Some
-  // images omit the leader or even the sync.
+  // Skip the leader (0x00 or 0x55 bytes) up to the sync byte — 0xA5 on
+  // 500-baud tapes, 0x7F on Model III 1500-baud ones. Some images omit
+  // the leader or even the sync.
   let i = 0;
   while (i < bytes.length && (bytes[i] === 0x00 || bytes[i] === 0x55)) i++;
-  if (bytes[i] === 0xa5) {
+  if (bytes[i] === 0xa5 || bytes[i] === 0x7f) {
     i++;
   } else {
     i = 0; // no leader/sync: start over at the raw content
