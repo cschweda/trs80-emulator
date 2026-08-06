@@ -1,7 +1,7 @@
 /**
- * TRS-80 .dsk disk image reader/writer (in-memory)
+ * TRS-80 disk image reader/writer (in-memory)
  *
- * Two common containers:
+ * Three containers:
  *
  *   JV1 — headerless linear dump: track 0 sector 0.. then track 1...,
  *         256-byte sectors. Model I images use 10 sectors/track (single
@@ -12,8 +12,16 @@
  *         write-protect byte, followed by sector data in header order.
  *         Free entries are 0xFF-filled.
  *
- * Writes modify the in-memory image only (session-local); exporting a
- * modified image is a future extension.
+ *   DMK — 16-byte header (write-protect, track count, track length LE,
+ *         flags) then raw track bytes behind a 128-byte IDAM pointer
+ *         table per track (pointer = offset of the 0xFE ID byte from
+ *         track start, bit 15 = MFM). Supported here: single- and
+ *         double-sided, DD tracks and doubled-byte SD; freshly
+ *         formatted tracks are always written as DD raw. Real-drive
+ *         passthrough images (nonzero bytes 12-15) are rejected.
+ *
+ * Writes modify the in-memory image only (session-local); `bytes` is
+ * always the exportable / serializable truth for every container.
  */
 
 const JV3_ENTRIES = 2901;
@@ -43,6 +51,76 @@ function jv3Deleted(flags) {
 // TRSDOS-family boot sectors name the directory cylinder in byte 2.
 const DEFAULT_DIR_TRACK = 17;
 
+// ---------------------------- DMK ----------------------------------
+const DMK_HEADER = 16;
+const DMK_IDAM_TABLE = 128;
+
+/** CRC-CCITT, the checksum the WD1793 writes after ID and data fields. */
+function crc16(bytes, init = 0xffff) {
+  let crc = init;
+  for (const b of bytes) {
+    crc ^= b << 8;
+    for (let i = 0; i < 8; i++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+/**
+ * Build one canonical DD raw track (IDAM table + track bytes) from
+ * formatted sectors. Falls back to minimal gaps when the standard IBM
+ * layout wouldn't fit the image's track length.
+ */
+function buildDmkTrackRegion(cyl, side, sectors, trackLen) {
+  const rawCapacity = trackLen - DMK_IDAM_TABLE;
+  const perSector = (gap) => gap + 12 + 3 + 7 + 22 + 12 + 3 + 1 + 2;
+  const need = (gap) =>
+    48 + sectors.reduce((sum, s) => sum + perSector(gap) + (s.size ?? s.data.length), 0);
+  let gap = 24;
+  if (need(gap) > rawCapacity) gap = 8;
+  if (need(gap) > rawCapacity) {
+    throw new Error(`Formatted track needs ${need(gap)} bytes; DMK track holds ${rawCapacity}`);
+  }
+
+  const raw = [];
+  const idamPtrs = [];
+  const push = (...b) => raw.push(...b);
+  for (let i = 0; i < 32; i++) push(0x4e);
+  for (let i = 0; i < 12; i++) push(0x00);
+  push(0xc2, 0xc2, 0xc2, 0xfc);
+  for (const s of sectors) {
+    const size = s.size ?? s.data.length;
+    const sizeCode = { 128: 0, 256: 1, 512: 2, 1024: 3 }[size] ?? 1;
+    for (let i = 0; i < gap; i++) push(0x4e);
+    for (let i = 0; i < 12; i++) push(0x00);
+    push(0xa1, 0xa1, 0xa1);
+    idamPtrs.push((DMK_IDAM_TABLE + raw.length) | 0x8000);
+    const id = [0xfe, s.track ?? cyl, s.side ?? side, s.sector, sizeCode];
+    push(...id);
+    const idCrc = crc16([0xa1, 0xa1, 0xa1, ...id]);
+    push(idCrc >> 8, idCrc & 0xff);
+    for (let i = 0; i < 22; i++) push(0x4e);
+    for (let i = 0; i < 12; i++) push(0x00);
+    push(0xa1, 0xa1, 0xa1);
+    const mark = s.deleted ? 0xf8 : 0xfb;
+    push(mark);
+    const data = s.data.subarray ? s.data.subarray(0, size) : s.data.slice(0, size);
+    for (const b of data) push(b);
+    const dCrc = crc16([0xa1, 0xa1, 0xa1, mark, ...data]);
+    push(dCrc >> 8, dCrc & 0xff);
+  }
+  while (raw.length < rawCapacity) push(0x4e);
+
+  const region = new Uint8Array(trackLen);
+  idamPtrs.forEach((p, i) => {
+    region[i * 2] = p & 0xff;
+    region[i * 2 + 1] = p >> 8;
+  });
+  region.set(raw.slice(0, rawCapacity), DMK_IDAM_TABLE);
+  return region;
+}
+
 export class DiskImage {
   /**
    * @param {Uint8Array} bytes - raw .dsk contents
@@ -55,15 +133,91 @@ export class DiskImage {
     this.format = null; // "jv3" | "jv1"
     this.sectorBase = null; // JV1: 0 or 1, learned on first hit
 
-    if (this._tryParseJV3()) {
+    if (this._tryParseDMK()) {
+      this.format = "dmk";
+    } else if (this._tryParseJV3()) {
       this.format = "jv3";
     } else if (this._tryParseJV1()) {
       this.format = "jv1";
     } else {
       throw new Error(
-        `Unrecognized .dsk image (${bytes.length} bytes): not JV3, and not a multiple of 256-byte sectors`
+        `Unrecognized disk image (${bytes.length} bytes): not DMK, not JV3, and not a multiple of 256-byte sectors`
       );
     }
+  }
+
+  _tryParseDMK() {
+    const b = this.bytes;
+    if (b.length < DMK_HEADER + 0x100) return false;
+    const tracks = b[1];
+    const trackLen = b[2] | (b[3] << 8);
+    const flags = b[4];
+    if (tracks < 1 || tracks > 96) return false;
+    if (trackLen < 0x100 || trackLen > 0x4000) return false;
+    if (b[12] | b[13] | b[14] | b[15]) return false; // real-drive marker
+    const sides = flags & 0x10 ? 1 : 2;
+    if (b.length !== DMK_HEADER + tracks * sides * trackLen) return false;
+
+    this.dmk = { tracks, trackLen, sides, sdSingleByte: (flags & 0x40) !== 0 };
+    this.writeProtected = b[0] === 0xff;
+    this._dmkCache = new Map();
+    return true;
+  }
+
+  _dmkTrackBase(track, side) {
+    const { tracks, trackLen, sides } = this.dmk;
+    if (track >= tracks || side >= sides) return -1;
+    const index = sides === 1 ? track : track * 2 + side;
+    return DMK_HEADER + index * trackLen;
+  }
+
+  /** Parse (and cache) one DMK track's sector layout from its IDAMs. */
+  _dmkSectors(track, side) {
+    const key = `${track}:${side}`;
+    if (this._dmkCache.has(key)) return this._dmkCache.get(key);
+    const out = [];
+    const base = this._dmkTrackBase(track, side);
+    if (base >= 0) {
+      const { trackLen, sdSingleByte } = this.dmk;
+      const b = this.bytes;
+      for (let i = 0; i < 64; i++) {
+        const ptr = b[base + i * 2] | (b[base + i * 2 + 1] << 8);
+        if (!ptr) break; // unused table entries are zero
+        const mfm = (ptr & 0x8000) !== 0;
+        const off = ptr & 0x3fff;
+        if (off < DMK_IDAM_TABLE || off >= trackLen) continue;
+        const step = mfm || sdSingleByte ? 1 : 2; // SD bytes usually doubled
+        const at = (k) => b[base + off + k * step];
+        if (at(0) !== 0xfe) continue;
+        const sector = at(3);
+        const size = 128 << (at(4) & 3);
+        // The data mark follows within the WD's address-to-data window
+        let dataOff = -1;
+        let deleted = false;
+        const limit = mfm ? 50 : 37;
+        for (let k = 7; k <= limit; k++) {
+          const byte = at(k);
+          if (byte === 0xfb || byte === 0xf8) {
+            dataOff = off + (k + 1) * step;
+            deleted = byte === 0xf8;
+            break;
+          }
+        }
+        if (dataOff < 0 || dataOff + size * step > trackLen) continue;
+        out.push({ sector, size, deleted, mfm, step, dataOff });
+      }
+    }
+    this._dmkCache.set(key, out);
+    return out;
+  }
+
+  _dmkExtend(newTrackCount) {
+    const { trackLen, sides } = this.dmk;
+    const grown = new Uint8Array(DMK_HEADER + newTrackCount * sides * trackLen);
+    grown.set(this.bytes, 0);
+    grown[1] = newTrackCount;
+    this.bytes = grown;
+    this.dmk.tracks = newTrackCount;
   }
 
   _tryParseJV3() {
@@ -147,6 +301,7 @@ export class DiskImage {
 
   /** Highest track number present (for FDC seek bounds). */
   trackCount() {
+    if (this.format === "dmk") return this.dmk.tracks;
     if (this.format === "jv1") return this.tracks;
     if (this.jv3Map.length === 0) return 0; // blank disk
     return Math.max(...this.jv3Map.map((e) => e.track)) + 1;
@@ -158,6 +313,13 @@ export class DiskImage {
    * 1793 reports (0=128 ... 3=1024).
    */
   sectorsOn(track, side) {
+    if (this.format === "dmk") {
+      const sizeToCode = { 128: 0, 256: 1, 512: 2, 1024: 3 };
+      return this._dmkSectors(track, side).map((s) => ({
+        sector: s.sector,
+        sizeCode: sizeToCode[s.size] ?? 1,
+      }));
+    }
     if (this.format === "jv1") {
       if (side !== 0 || track >= this.tracks) return [];
       const base = this.sectorBase ?? this.preferredBase;
@@ -210,6 +372,16 @@ export class DiskImage {
    * @returns {{data: Uint8Array, deleted: boolean}|null}
    */
   readSectorEx(track, side, sector) {
+    if (this.format === "dmk") {
+      const hit = this._dmkSectors(track, side).find((s) => s.sector === sector);
+      if (!hit) return null;
+      const base = this._dmkTrackBase(track, side);
+      const data = new Uint8Array(hit.size);
+      for (let k = 0; k < hit.size; k++) {
+        data[k] = this.bytes[base + hit.dataOff + k * hit.step];
+      }
+      return { data, deleted: hit.deleted };
+    }
     const loc = this._locate(track, side, sector);
     if (!loc) return null;
     const deleted = loc.entry ? loc.entry.deleted : track === this.dirTrack;
@@ -238,6 +410,14 @@ export class DiskImage {
    */
   formatTrack(track, side, sectors) {
     if (this.writeProtected) return false;
+    if (this.format === "dmk") {
+      if (side >= this.dmk.sides) return false;
+      if (track >= this.dmk.tracks) this._dmkExtend(track + 1);
+      const region = buildDmkTrackRegion(track, side, sectors, this.dmk.trackLen);
+      this.bytes.set(region, this._dmkTrackBase(track, side));
+      this._dmkCache.delete(`${track}:${side}`);
+      return true;
+    }
     if (this.format === "jv1") {
       if (this._jv1FormatInPlace(track, side, sectors)) return true;
       this._promoteToJV3();
@@ -270,6 +450,32 @@ export class DiskImage {
     });
 
     this._rebuildJV3([...kept, ...fresh]);
+    return true;
+  }
+
+  /** Write into the raw track bytes in place, CRCs recomputed. */
+  _dmkWriteSector(track, side, sector, data, deleted) {
+    const hit = this._dmkSectors(track, side).find((s) => s.sector === sector);
+    if (!hit) return false;
+    const base = this._dmkTrackBase(track, side);
+    const put = (rawOff, v) => {
+      this.bytes[base + rawOff] = v;
+      if (hit.step === 2) this.bytes[base + rawOff + 1] = v;
+    };
+
+    const mark = deleted ? 0xf8 : 0xfb;
+    put(hit.dataOff - hit.step, mark);
+    const payload = new Uint8Array(hit.size);
+    for (let k = 0; k < hit.size; k++) {
+      payload[k] = data[k] ?? 0x00;
+      put(hit.dataOff + k * hit.step, payload[k]);
+    }
+    const crc = crc16(
+      hit.mfm ? [0xa1, 0xa1, 0xa1, mark, ...payload] : [mark, ...payload]
+    );
+    put(hit.dataOff + hit.size * hit.step, crc >> 8);
+    put(hit.dataOff + (hit.size + 1) * hit.step, crc & 0xff);
+    hit.deleted = deleted;
     return true;
   }
 
@@ -352,6 +558,9 @@ export class DiskImage {
    */
   writeSector(track, side, sector, data, { deleted = false } = {}) {
     if (this.writeProtected) return false;
+    if (this.format === "dmk") {
+      return this._dmkWriteSector(track, side, sector, data, deleted);
+    }
     const loc = this._locate(track, side, sector);
     if (!loc) return false;
     this.bytes.set(data.subarray(0, loc.size), loc.offset);
