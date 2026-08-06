@@ -466,6 +466,16 @@ window.menuMountDisk = async function (driveNumber) {
   }
 };
 
+window.menuInsertBlankDisk = function () {
+  window.toggleMachineMenu(true);
+  if (!emulator.system) return;
+  emulator.system.mountDisk(1, DiskImage.blank("blank.dsk"));
+  refreshDiskMenu();
+  setEmulatorStatus(
+    "Blank disk in drive 1 — FORMAT :1 from a booted DOS makes it usable"
+  );
+};
+
 window.menuEjectDisks = function () {
   if (!emulator.system) return;
   emulator.system.ejectDisk(0);

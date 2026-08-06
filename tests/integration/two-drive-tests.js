@@ -24,12 +24,12 @@ function dosDiskBytes(dosId) {
   );
 }
 
-function bootTrsdosWithDataDisk() {
+function bootTrsdosWithDataDisk(drive1Image = null) {
   const bytes = dosDiskBytes("trsdos13");
   const system = new TRS80System({ romData });
   system.cpu.strictMode = true;
   system.mountDisk(0, new DiskImage(bytes, "boot.dsk"));
-  system.mountDisk(1, new DiskImage(bytes, "data.dsk"));
+  system.mountDisk(1, drive1Image ?? new DiskImage(bytes, "data.dsk"));
   system.reset();
 
   expect(runUntil(system, "Enter Date")).toBe(true);
@@ -66,5 +66,35 @@ describe("Two drives: DOS in 0, data disk in 1", () => {
 
     // The write really landed on the drive-1 image, not just on screen
     expect(onScreen(system, "TWODISK/CMD")).toBe(true);
+  });
+
+  it("FORMAT :1 turns a blank disk into a usable data disk", () => {
+    const system = bootTrsdosWithDataDisk(DiskImage.blank("blank.dsk"));
+
+    // The real TRSDOS 1.3 formatter, on the emulated WD1793, end to
+    // end: 40 tracks written via WRITE TRACK, then verified by reading
+    // every sector back.
+    dosType(system, "FORMAT :1\n");
+    expect(runUntil(system, "Diskette Name?")).toBe(true);
+    dosType(system, "DATADISK\n");
+    expect(runUntil(system, "Master Password?")).toBe(true);
+    dosType(system, "PASSWORD\n");
+    expect(runUntil(system, "Writing System Information", 90)).toBe(true);
+    expect(runUntil(system, "TRSDOS Ready", 20)).toBe(true);
+    expect(onScreen(system, "00 Flawed Tracks")).toBe(true);
+    // The formatter's teardown isn't scanning the keyboard the moment
+    // Ready appears — typing instantly eats the first keystroke.
+    system.runSeconds(2);
+
+    // The fresh disk takes a real file and lists it
+    dosType(system, "COPY LMOFFSET/CMD:0 TO DATA/CMD:1\n");
+    system.runSeconds(12);
+    dosType(system, "DIR :1\n");
+    expect(runUntil(system, "DATA/CMD", 20)).toBe(true);
+
+    // ...and the formatted image is a valid JV3 that survives the
+    // export / save-state byte round-trip
+    const exported = new DiskImage(system.io.fdc.drives[1].bytes, "x.dsk");
+    expect(exported.readSector(17, 0, 1)).not.toBeNull(); // directory track
   });
 });
