@@ -83,6 +83,7 @@ export class Z80CPU {
     // Execution state
     this.cycles = 0;
     this.lastOpCycles = 0;
+    this.wz = 0x0000; // MEMPTR (internal address latch)
 
     // External interfaces (connected by system)
     this.readMemory = (address) => 0x00;
@@ -152,6 +153,23 @@ export class Z80CPU {
     return (this.registers.F >> flag) & 1;
   }
 
+  /**
+   * Undocumented X/Y flags (F bits 3 and 5): every flag-writing
+   * instruction copies bits 3/5 of some instruction-specific value —
+   * usually the result, but CP uses its operand, BIT n,(HL) uses
+   * MEMPTR's high byte, and the block ops use a synthetic n (see the
+   * call sites). ZEXALL-class fidelity lives or dies here.
+   */
+  _xy(value) {
+    this.registers.F = (this.registers.F & ~0x28) | (value & 0x28);
+  }
+
+  /** Block-op X/Y mapping: Y = bit 1 of n, X = bit 3 of n. */
+  _xyBlock(n) {
+    this.registers.F =
+      (this.registers.F & ~0x28) | ((n & 0x02) << 4) | (n & 0x08);
+  }
+
   setFlag(flag, value) {
     if (value) {
       this.registers.F |= 1 << flag;
@@ -208,6 +226,7 @@ export class Z80CPU {
     this.registers.SP = 0xffff;
     this.registers.I = 0x00;
     this.registers.R = 0x00;
+    this.wz = 0x0000; // MEMPTR — feeds BIT n,(HL)'s X/Y flags
     this.halted = false;
     this.IFF1 = false;
     this.IFF2 = false;
@@ -627,6 +646,7 @@ export class Z80CPU {
       this.registers.PC = (this.registers.PC + 2) & 0xffff;
       const addr = (high << 8) | low;
       this.writeMemory(addr, this.registers.A);
+      this.wz = ((addr + 1) & 0xff) | (this.registers.A << 8);
       return 13;
     };
 
@@ -637,30 +657,35 @@ export class Z80CPU {
       this.registers.PC = (this.registers.PC + 2) & 0xffff;
       const addr = (high << 8) | low;
       this.registers.A = this.readMemory(addr);
+      this.wz = (addr + 1) & 0xffff;
       return 13;
     };
 
     // LD A, (BC) (0x0A)
     this.opcodeHandlers[0x0a] = () => {
       this.registers.A = this.readMemory(this.BC);
+      this.wz = (this.BC + 1) & 0xffff;
       return 7;
     };
 
     // LD A, (DE) (0x1A)
     this.opcodeHandlers[0x1a] = () => {
       this.registers.A = this.readMemory(this.DE);
+      this.wz = (this.DE + 1) & 0xffff;
       return 7;
     };
 
     // LD (BC), A (0x02)
     this.opcodeHandlers[0x02] = () => {
       this.writeMemory(this.BC, this.registers.A);
+      this.wz = ((this.BC + 1) & 0xff) | (this.registers.A << 8);
       return 7;
     };
 
     // LD (DE), A (0x12)
     this.opcodeHandlers[0x12] = () => {
       this.writeMemory(this.DE, this.registers.A);
+      this.wz = ((this.DE + 1) & 0xff) | (this.registers.A << 8);
       return 7;
     };
 
@@ -890,6 +915,7 @@ export class Z80CPU {
       this.flagH = (value & 0x0f) === 0x0f;
       this.flagPV = value === 0x7f;
       this.flagN = 0;
+      this._xy(result);
       return 11;
     };
 
@@ -903,6 +929,7 @@ export class Z80CPU {
       this.flagH = (value & 0x0f) === 0x00;
       this.flagPV = value === 0x80;
       this.flagN = 1;
+      this._xy(result);
       return 11;
     };
 
@@ -1306,6 +1333,7 @@ export class Z80CPU {
       this.flagC = true;
       this.flagH = false;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1315,6 +1343,7 @@ export class Z80CPU {
       this.flagC = !oldCarry;
       this.flagH = oldCarry;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1354,6 +1383,7 @@ export class Z80CPU {
       this.flagZ = a === 0;
       this.flagS = (a & 0x80) !== 0;
       this.flagPV = this.parity(a);
+      this._xy(a);
       return 4;
     };
 
@@ -1364,6 +1394,7 @@ export class Z80CPU {
       this.registers.A = ((a << 1) | (a >> 7)) & 0xff;
       this.flagH = false;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1375,6 +1406,7 @@ export class Z80CPU {
       this.registers.A = ((a << 1) | carry) & 0xff;
       this.flagH = false;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1385,6 +1417,7 @@ export class Z80CPU {
       this.registers.A = ((a >> 1) | (a << 7)) & 0xff;
       this.flagH = false;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1396,6 +1429,7 @@ export class Z80CPU {
       this.registers.A = ((a >> 1) | carry) & 0xff;
       this.flagH = false;
       this.flagN = false;
+      this._xy(this.registers.A);
       return 4;
     };
 
@@ -1748,6 +1782,7 @@ export class Z80CPU {
         this.flagH = false;
         this.flagPV = this.IFF2;
         this.flagN = false;
+        this._xy(this.registers.A);
         return 9;
       case 0x5f: // LD A, R
         this.registers.A = this.registers.R;
@@ -1756,6 +1791,7 @@ export class Z80CPU {
         this.flagH = false;
         this.flagPV = this.IFF2;
         this.flagN = false;
+        this._xy(this.registers.A);
         return 9;
 
       // 16-bit Load Instructions
@@ -1901,6 +1937,7 @@ export class Z80CPU {
     const signedValue = value & 0x80 ? value - 256 : value;
     const signedResult = signedA + signedValue + carry;
     this.flagPV = signedResult < -128 || signedResult > 127;
+    this._xy(this.registers.A);
 
     return 4;
   }
@@ -1924,6 +1961,8 @@ export class Z80CPU {
     this.flagZ = finalResult === 0;
     this.flagS = (finalResult & 0x80) !== 0;
     this.flagPV = ((a ^ value) & (a ^ finalResult) & 0x80) !== 0;
+    // CP is the X/Y exception: bits 3/5 come from the operand
+    this._xy(compare ? value : finalResult);
 
     return 4;
   }
@@ -1941,6 +1980,7 @@ export class Z80CPU {
     this.flagH = (value & 0x0f) === 0x0f;
     this.flagPV = value === 0x7f;
     this.flagN = 0;
+    this._xy(result);
 
     return 4;
   }
@@ -1958,6 +1998,7 @@ export class Z80CPU {
     this.flagH = (value & 0x0f) === 0x00;
     this.flagPV = value === 0x80;
     this.flagN = 1;
+    this._xy(result);
 
     return 4;
   }
@@ -1986,6 +2027,7 @@ export class Z80CPU {
     this.flagZ = finalResult === 0;
     this.flagS = (finalResult & 0x80) !== 0;
     this.flagPV = ((a ^ value) & (a ^ finalResult) & 0x80) !== 0;
+    this._xy(finalResult);
 
     return 4;
   }
@@ -2001,6 +2043,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers.A);
     this.flagN = 0;
     this.flagC = false;
+    this._xy(this.registers.A);
     return 4;
   }
 
@@ -2015,6 +2058,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers.A);
     this.flagN = 0;
     this.flagC = false;
+    this._xy(this.registers.A);
     return 4;
   }
 
@@ -2029,6 +2073,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers.A);
     this.flagN = 0;
     this.flagC = false;
+    this._xy(this.registers.A);
     return 4;
   }
 
@@ -2053,6 +2098,8 @@ export class Z80CPU {
     this.flagH = (hl & 0x0fff) + (value & 0x0fff) > 0x0fff;
     this.flagN = false;
     this.HL = result & 0xffff;
+    this.wz = (hl + 1) & 0xffff;
+    this._xy(this.HL >> 8); // 16-bit ops take X/Y from the high byte
     return 4;
   }
 
@@ -2066,6 +2113,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2079,6 +2127,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2091,6 +2140,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2104,6 +2154,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2117,6 +2168,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2131,6 +2183,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2144,6 +2197,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2158,6 +2212,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2170,6 +2225,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2183,6 +2239,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2195,6 +2252,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2208,6 +2266,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2220,6 +2279,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2233,6 +2293,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2245,6 +2306,7 @@ export class Z80CPU {
     this.flagPV = this.parity(this.registers[reg]);
     this.flagH = false;
     this.flagN = false;
+    this._xy(this.registers[reg]);
     return 8;
   }
 
@@ -2258,6 +2320,7 @@ export class Z80CPU {
     this.flagPV = this.parity(result);
     this.flagH = false;
     this.flagN = false;
+    this._xy(result);
     return 15;
   }
 
@@ -2269,6 +2332,7 @@ export class Z80CPU {
     this.flagH = true;
     this.flagPV = bitValue === 0;
     this.flagN = false;
+    this._xy(value);
     return 8;
   }
 
@@ -2280,6 +2344,9 @@ export class Z80CPU {
     this.flagH = true;
     this.flagPV = bitValue === 0;
     this.flagN = false;
+    // BIT n,(HL) exposes MEMPTR's high byte; the DD/FD CB caller sets
+    // wz = IX+d first, which makes the indexed form come out right too.
+    this._xy(this.wz >> 8);
     return 12;
   }
 
@@ -2461,6 +2528,7 @@ export class Z80CPU {
             this.flagH = (value & 0x0f) === 0x0f;
             this.flagPV = value === 0x7f;
             this.flagN = 0;
+            this._xy(result);
             return 23;
           }
           case 0x35: {
@@ -2474,6 +2542,7 @@ export class Z80CPU {
             this.flagH = (value & 0x0f) === 0x00;
             this.flagPV = value === 0x80;
             this.flagN = 1;
+            this._xy(result);
             return 23;
           }
           case 0x36: {
@@ -2541,12 +2610,15 @@ export class Z80CPU {
     } else {
       this.IY = result & 0xffff;
     }
+    this.wz = (indexReg + 1) & 0xffff;
+    this._xy((result & 0xffff) >> 8);
     return 15;
   }
 
   executeIndexedCB(addr, cbOpcode) {
     const reg = cbOpcode & 0x07;
     const base = cbOpcode & 0xf8;
+    this.wz = addr & 0xffff; // MEMPTR = IX+d (feeds BIT's X/Y)
 
     // BIT only reads: 20 T-states, never touches a register
     if (base >= 0x40 && base <= 0x78) {
@@ -2614,6 +2686,7 @@ export class Z80CPU {
     this.flagH = false;
     this.flagN = false;
     this.flagPV = this.BC !== 0;
+    this._xyBlock((value + this.registers.A) & 0xff);
 
     return 16;
   }
@@ -2647,6 +2720,7 @@ export class Z80CPU {
     this.flagH = false;
     this.flagN = false;
     this.flagPV = this.BC !== 0;
+    this._xyBlock((value + this.registers.A) & 0xff);
 
     return 16;
   }
@@ -2677,6 +2751,7 @@ export class Z80CPU {
 
     this.HL = (this.HL + 1) & 0xffff;
     this.BC = (this.BC - 1) & 0xffff;
+    this.wz = (this.wz + 1) & 0xffff;
 
     // Flag updates
     this.flagZ = result === 0;
@@ -2684,6 +2759,7 @@ export class Z80CPU {
     this.flagH = (a & 0x0f) - (value & 0x0f) < 0;
     this.flagPV = this.BC !== 0;
     this.flagN = 1;
+    this._xyBlock((result - (this.flagH ? 1 : 0)) & 0xff);
 
     return 16;
   }
@@ -2712,6 +2788,7 @@ export class Z80CPU {
 
     this.HL = (this.HL - 1) & 0xffff;
     this.BC = (this.BC - 1) & 0xffff;
+    this.wz = (this.wz - 1) & 0xffff;
 
     // Flag updates
     this.flagZ = result === 0;
@@ -2719,6 +2796,7 @@ export class Z80CPU {
     this.flagH = (a & 0x0f) - (value & 0x0f) < 0;
     this.flagPV = this.BC !== 0;
     this.flagN = 1;
+    this._xyBlock((result - (this.flagH ? 1 : 0)) & 0xff);
 
     return 16;
   }
@@ -2861,6 +2939,8 @@ export class Z80CPU {
     this.HL = result & 0xffff;
     this.flagS = (this.HL & 0x8000) !== 0;
     this.flagZ = this.HL === 0;
+    this.wz = (hl + 1) & 0xffff;
+    this._xy(this.HL >> 8);
 
     return 15;
   }
@@ -2880,6 +2960,8 @@ export class Z80CPU {
     this.HL = result & 0xffff;
     this.flagS = (this.HL & 0x8000) !== 0;
     this.flagZ = this.HL === 0;
+    this.wz = (hl + 1) & 0xffff;
+    this._xy(this.HL >> 8);
 
     return 15;
   }
@@ -2898,6 +2980,7 @@ export class Z80CPU {
     this.flagPV = a === 0x80;
     this.flagZ = result === 0;
     this.flagS = (result & 0x80) !== 0;
+    this._xy(result);
 
     return 8;
   }
@@ -2925,6 +3008,7 @@ export class Z80CPU {
     this.flagH = false;
     this.flagPV = this.parity(value);
     this.flagN = false;
+    this._xy(value);
 
     return regIndex === 6 ? 12 : 12;
   }
@@ -2957,6 +3041,7 @@ export class Z80CPU {
     // Flag updates
     this.flagZ = this.registers.B === 0;
     this.flagN = (value & 0x80) !== 0;
+    this._xy(this.registers.B);
 
     return 16;
   }
@@ -2986,6 +3071,7 @@ export class Z80CPU {
 
     this.flagZ = this.registers.B === 0;
     this.flagN = (value & 0x80) !== 0;
+    this._xy(this.registers.B);
 
     return 16;
   }
@@ -3014,6 +3100,7 @@ export class Z80CPU {
 
     this.flagZ = this.registers.B === 0;
     this.flagN = (value & 0x80) !== 0;
+    this._xy(this.registers.B);
 
     return 16;
   }
@@ -3042,6 +3129,7 @@ export class Z80CPU {
 
     this.flagZ = this.registers.B === 0;
     this.flagN = (value & 0x80) !== 0;
+    this._xy(this.registers.B);
 
     return 16;
   }
@@ -3098,6 +3186,7 @@ export class Z80CPU {
       ((value << 4) & 0xf0) | (this.registers.A & 0x0f)
     );
     this.registers.A = (this.registers.A & 0xf0) | (value >> 4);
+    this.wz = (this.HL + 1) & 0xffff;
     this._nibbleRotateFlags();
     return 18;
   }
@@ -3113,6 +3202,7 @@ export class Z80CPU {
       ((this.registers.A & 0x0f) << 4) | (value >> 4)
     );
     this.registers.A = (this.registers.A & 0xf0) | (value & 0x0f);
+    this.wz = (this.HL + 1) & 0xffff;
     this._nibbleRotateFlags();
     return 18;
   }
@@ -3124,5 +3214,6 @@ export class Z80CPU {
     this.flagH = false;
     this.flagPV = this.parity(a);
     this.flagN = false;
+    this._xy(a);
   }
 }
