@@ -9,6 +9,7 @@
  *                     bit 2 = 32-column mode, bit 3 = alt charset)
  *   0xF0-0xF3  floppy controller — absent; reads float to 0xFF
  *   0xF4       drive select — absent
+ *   0xF8-0xFB  line printer (read: status, write: data byte)
  *   0xFF       cassette port (write bits 0-1 = output level,
  *              read bit 7 = tape input)
  *
@@ -19,6 +20,7 @@
 
 import { CassetteSystem } from "@peripherals/cassette.js";
 import { FDC1793 } from "@peripherals/fdc-wd1793.js";
+import { Printer } from "@peripherals/printer.js";
 
 export const RTC_IRQ_BIT = 0x04;
 
@@ -32,6 +34,7 @@ export class IOSystem {
   constructor() {
     this.cassette = new CassetteSystem();
     this.fdc = new FDC1793();
+    this.printer = new Printer();
     this.keyboardBuffer = []; // legacy internal buffer (not a Model III port)
     this.portHandlers = new Map();
 
@@ -147,6 +150,16 @@ export class IOSystem {
         if (fdcPresent()) this.fdc.selectDrive(v);
       },
     });
+
+    // 0xF8-0xFB: line printer. Status reads ready; data writes land on
+    // the printout. Note io.reset() leaves the printout alone — paper
+    // already printed survives a reboot on the real machine too.
+    for (let port = 0xf8; port <= 0xfb; port++) {
+      this.portHandlers.set(port, {
+        read: () => this.printer.status(),
+        write: (v) => this.printer.write(v),
+      });
+    }
 
     // 0xFF: cassette data port. Level changes are the Model III's only
     // sound source, so they're logged for the audio driver.

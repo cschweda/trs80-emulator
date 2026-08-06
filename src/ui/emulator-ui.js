@@ -288,6 +288,7 @@ window.toggleMachineMenu = function (forceClose = false) {
   const open = forceClose ? false : panel.hidden;
   panel.hidden = !open;
   button.setAttribute("aria-expanded", String(open));
+  if (open) refreshPrinterMenu(); // LPRINTs land while the menu is closed
 };
 
 // Close the menu when clicking anywhere outside it. Every click is also
@@ -694,6 +695,34 @@ window.menuExportDisk = function (driveNumber) {
   setEmulatorStatus(
     `Drive ${driveNumber} exported as "${disk.name}" (including this session's writes)`
   );
+};
+
+function refreshPrinterMenu() {
+  const el = document.getElementById("menu-printer-status");
+  if (!el) return;
+  const count = emulator.system ? emulator.system.io.printer.length : 0;
+  el.textContent = count
+    ? `Printout: ${count} byte${count === 1 ? "" : "s"}`
+    : "Printout: empty";
+}
+
+window.menuPrinterDownload = function () {
+  window.toggleMachineMenu(true);
+  if (!emulator.system) return;
+  const printer = emulator.system.io.printer;
+  if (!printer.length) {
+    setEmulatorStatus("Printer: nothing printed yet — try LPRINT or LLIST");
+    return;
+  }
+  downloadBytes("trs80-printout.txt", printer.text(), "text/plain");
+  setEmulatorStatus(`Printout downloaded (${printer.length} bytes)`);
+};
+
+window.menuPrinterClear = function () {
+  if (!emulator.system) return;
+  emulator.system.io.printer.clear();
+  refreshPrinterMenu();
+  setEmulatorStatus("Printer paper torn off — printout cleared");
 };
 
 function updateSoundMenuLabel() {

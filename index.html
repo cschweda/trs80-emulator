@@ -974,6 +974,17 @@
               Import state…
             </button>
             <div class="menu-separator" role="separator"></div>
+            <div class="menu-heading">Printer</div>
+            <button role="menuitem" onclick="menuPrinterDownload()">
+              Download printout (.txt)
+            </button>
+            <button role="menuitem" onclick="menuPrinterClear()">
+              Clear printout
+            </button>
+            <div id="menu-printer-status" class="menu-note">
+              Printout: empty
+            </div>
+            <div class="menu-separator" role="separator"></div>
             <button role="menuitem" onclick="toggleSound()">
               <span id="menu-sound-label">Sound: on (cassette port)</span>
             </button>

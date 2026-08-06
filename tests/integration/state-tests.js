@@ -115,6 +115,31 @@ describe("Save states", () => {
     expect(sector.every((byte) => byte === 0xab)).toBe(true);
   });
 
+  it("carries the printout across the round-trip, tolerating old states without one", () => {
+    const a = new TRS80System({ romData });
+    a.cpu.strictMode = true;
+    a.reset();
+    bootToReady(a);
+    a.typeText('LPRINT "PAPER"\n');
+    a.runSeconds(0.5);
+    expect(a.io.printer.text()).toBe("PAPER\n");
+
+    const state = jsonRoundTrip(serializeState(a));
+    const b = new TRS80System({ romData });
+    b.cpu.strictMode = true;
+    restoreState(b, state);
+    expect(b.io.printer.text()).toBe("PAPER\n");
+
+    // Saves from before the printer existed have no field: restore must
+    // clear the paper rather than throw or leak the old printout.
+    delete state.printer;
+    const c = new TRS80System({ romData });
+    c.cpu.strictMode = true;
+    c.io.printer.write(0x58);
+    restoreState(c, state);
+    expect(c.io.printer.length).toBe(0);
+  });
+
   it("rejects states from another machine or version", () => {
     const system = new TRS80System({ romData });
     expect(() => restoreState(system, { machine: "c64" })).toThrow(

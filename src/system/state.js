@@ -100,6 +100,7 @@ export function serializeState(system) {
       position: io.cassette.tapePosition,
       motorOn: io.cassette.motorOn,
     },
+    printer: { bytes: [...io.printer.bytes] },
     disks: [],
     nextRtcAt: system.nextRtcAt,
   };
@@ -152,6 +153,9 @@ export function restoreState(system, state) {
   fdc.physicalTrack = [...state.fdc.physicalTrack];
   fdc.pending = state.fdc.pending ? { ...state.fdc.pending } : null;
   fdc.buffer = state.fdc.buffer ? fromBase64(state.fdc.buffer) : null;
+
+  // Absent in saves from before the printer existed: clear the paper.
+  io.printer.bytes = state.printer?.bytes ? [...state.printer.bytes] : [];
 
   io.cassette.eject();
   if (state.cassette.tape) {
