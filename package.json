@@ -1,7 +1,7 @@
 {
   "name": "trs80-model3-emulator",
-  "version": "1.5.0",
-  "description": "Browser-based TRS-80 Model III emulator: boots the real ROM, with cassette/disk loading, a games library, sound, and save states",
+  "version": "1.6.0",
+  "description": "Browser-based TRS-80 Model III emulator: boots the real ROM, with a real cassette port, DOS FORMAT, JV1/JV3/DMK disks, a printer, a games library, sound, and save states",
   "type": "module",
   "scripts": {
     "dev": "node scripts/render-docs.js && vite",

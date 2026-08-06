@@ -3,6 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Browser-based TRS-80 Model III emulator that boots the real ROM into Level II BASIC — TRSDOS/NEWDOS/LDOS disk boot, a 39-title games library, cassette and disk drives, sound, printer, and save states."
+    />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>TRS-80 Model III</title>
     <style>
       /* ------------------------------------------------------------------
@@ -159,7 +164,7 @@
 
       /* ----------------------- Machine menu ----------------------------- */
       #dev-bar-status {
-        color: #6d675e;
+        color: #9a9389; /* 6.5:1 on the bar; the old dimmer gray was 3.5:1 */
         font-size: 12px;
         margin: 0 14px;
         flex: 1 1 auto;
@@ -239,7 +244,7 @@
         padding: 4px 10px 2px;
       }
       .menu-note {
-        color: #6d675e;
+        color: #9a9389; /* 6.3:1 on the panel; the old gray failed 4.5:1 */
         font-size: 11px;
         padding: 2px 10px 6px;
       }
@@ -259,6 +264,14 @@
          dev bar stays pinned on top, and the case wrappers (#machine-case,
          #machine-face, #crt-bezel) are size-transparent flex pass-throughs.
          body.case (MACHINE menu → Show machine case) restores the cabinet. */
+      /* The main landmark is a size-transparent column: the stage and the
+         touch strip flex inside it exactly as they did inside body. */
+      main {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0;
+        min-height: 0;
+      }
       #machine-stage {
         flex: 1 1 0;
         min-height: 0;
@@ -521,7 +534,7 @@
         color: #9a958c;
       }
       #emulator-status {
-        color: #4c463e;
+        color: #3a352d; /* 4.8:1 on the tandy gray; the old brown was 3.7:1 */
         font-size: 12px;
         text-align: right;
       }
@@ -556,7 +569,7 @@
       }
       body.case #machine-hint {
         display: block;
-        color: #6d675e;
+        color: #9a9389; /* on the dark room backdrop; the old gray failed 4.5:1 */
         font-size: 12px;
         max-width: 960px;
         margin: 12px 4px 0;
@@ -902,7 +915,16 @@
             <div class="menu-separator" role="separator"></div>
             <div class="menu-heading">Cassette</div>
             <button role="menuitem" onclick="menuLoadCas()">
-              Load .cas &amp; run…
+              Load .cas &amp; run (instant)…
+            </button>
+            <button role="menuitem" onclick="menuInsertTape()">
+              Insert .cas for real-time CLOAD…
+            </button>
+            <button role="menuitem" onclick="menuRewindTape()">
+              Rewind tape
+            </button>
+            <button role="menuitem" onclick="menuExportTape()">
+              Export recorded tape (.cas)
             </button>
             <button role="menuitem" onclick="menuCassette(true)">
               Play (motor on)
@@ -920,12 +942,19 @@
               Boot in drive 0
             </button>
             <div class="menu-separator" role="separator"></div>
-            <div class="menu-heading">Disks (reset to boot)</div>
+            <div class="menu-heading">Drives</div>
+            <div class="menu-note">
+              DOS boots from drive 0; drive 1 holds a data/programs disk
+              (DIR :1, COPY FILE/CMD:0 TO :1).
+            </div>
             <button role="menuitem" onclick="menuMountDisk(0)">
               Mount drive 0…
             </button>
             <button role="menuitem" onclick="menuMountDisk(1)">
               Mount drive 1…
+            </button>
+            <button role="menuitem" onclick="menuInsertBlankDisk()">
+              Insert blank disk in drive 1
             </button>
             <button role="menuitem" onclick="menuEjectDisks()">
               Eject all
@@ -961,6 +990,17 @@
             <button role="menuitem" onclick="menuImportState()">
               Import state…
             </button>
+            <div class="menu-separator" role="separator"></div>
+            <div class="menu-heading">Printer</div>
+            <button role="menuitem" onclick="menuPrinterDownload()">
+              Download printout (.txt)
+            </button>
+            <button role="menuitem" onclick="menuPrinterClear()">
+              Clear printout
+            </button>
+            <div id="menu-printer-status" class="menu-note">
+              Printout: empty
+            </div>
             <div class="menu-separator" role="separator"></div>
             <button role="menuitem" onclick="toggleSound()">
               <span id="menu-sound-label">Sound: on (cassette port)</span>
@@ -1022,9 +1062,10 @@
     </header>
 
     <input type="file" id="cas-file" accept=".cas" hidden />
-    <input type="file" id="dsk-file" accept=".dsk,.jv1,.jv3" hidden />
+    <input type="file" id="dsk-file" accept=".dsk,.jv1,.jv3,.dmk" hidden />
     <input type="file" id="state-file" accept=".json" hidden />
 
+    <main>
     <div id="machine-stage" role="group" aria-label="TRS-80 Model III">
       <div id="machine-case">
         <div id="machine-face">
@@ -1068,6 +1109,37 @@
       </p>
     </div>
 
+    <script>
+      // Pre-paint scale stamp: apply the saved Size preference (default
+      // 2×) before the browser first paints, so the CRT well doesn't
+      // open full-window and then snap to its real size when the module
+      // loads — that snap was a 0.11 CLS. Mirrors normalizeScale()/
+      // wellLayout() in src/ui/screen-layout.js, which re-apply the same
+      // values later (idempotent, so nothing shifts).
+      (function () {
+        var scale = null;
+        try {
+          scale = localStorage.getItem("trs80-scale");
+          if (localStorage.getItem("trs80-case") === "1") {
+            document.body.classList.add("case");
+          }
+        } catch (e) {}
+        if (scale === "fit") scale = "fill"; // legacy token
+        if (["fill", "ratio", "1", "1.5", "2", "3", "4"].indexOf(scale) < 0) {
+          scale = "2";
+        }
+        var well = document.getElementById("crt-well");
+        if (!well) return;
+        if (scale === "fill" || scale === "ratio") {
+          well.dataset.scale = scale;
+        } else {
+          well.dataset.scale = "fixed";
+          well.style.setProperty("--scale-w", Math.round(512 * scale) + "px");
+          well.style.setProperty("--scale-h", Math.round(384 * scale) + "px");
+        }
+      })();
+    </script>
+
     <!-- Touch devices: tap the screen to open the soft keyboard; this
          strip covers the keys it doesn't have. -->
     <div id="touch-keys" role="group" aria-label="TRS-80 special keys">
@@ -1107,6 +1179,7 @@
         />
       </div>
     </div>
+    </main>
 
     <!-- BASIC Program Modal -->
     <div id="basic-modal" class="modal">

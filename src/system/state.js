@@ -68,6 +68,7 @@ const FDC_SCALARS = [
   "bufferPos",
   "writing",
   "writeDeleted",
+  "mfm",
   "indexClock",
 ];
 
@@ -94,12 +95,22 @@ export function serializeState(system) {
       physicalTrack: [...fdc.physicalTrack],
       pending: fdc.pending ? { ...fdc.pending } : null,
       buffer: fdc.buffer ? toBase64(fdc.buffer) : null,
+      trackWrite: fdc.trackWrite ? toBase64(new Uint8Array(fdc.trackWrite)) : null,
     },
     cassette: {
       tape: io.cassette.tapeData ? toBase64(io.cassette.tapeData) : null,
       position: io.cassette.tapePosition,
       motorOn: io.cassette.motorOn,
+      // The CSAVE recording travels as its DECODED .cas bytes (small);
+      // a pulse tape mid-play is deliberately not serialized — pulse
+      // streams are hundreds of KB and re-inserting a tape is one
+      // menu click.
+      recorded: (() => {
+        const rec = io.cassette.recordedCas();
+        return rec.bytes.length ? toBase64(rec.bytes) : null;
+      })(),
     },
+    printer: { bytes: [...io.printer.bytes] },
     disks: [],
     nextRtcAt: system.nextRtcAt,
   };
@@ -149,9 +160,16 @@ export function restoreState(system, state) {
 
   for (const key of FDC_SCALARS) fdc[key] = state.fdc[key];
   fdc.writeDeleted = !!fdc.writeDeleted; // absent in version-1 saves from before DAM support
+  fdc.mfm = state.fdc.mfm ?? true; // absent before WRITE TRACK support
   fdc.physicalTrack = [...state.fdc.physicalTrack];
   fdc.pending = state.fdc.pending ? { ...state.fdc.pending } : null;
   fdc.buffer = state.fdc.buffer ? fromBase64(state.fdc.buffer) : null;
+  fdc.trackWrite = state.fdc.trackWrite
+    ? Array.from(fromBase64(state.fdc.trackWrite))
+    : null;
+
+  // Absent in saves from before the printer existed: clear the paper.
+  io.printer.bytes = state.printer?.bytes ? [...state.printer.bytes] : [];
 
   io.cassette.eject();
   if (state.cassette.tape) {
@@ -159,6 +177,11 @@ export function restoreState(system, state) {
     io.cassette.tapePosition = state.cassette.position;
   }
   io.cassette.motorOn = state.cassette.motorOn;
+  io.cassette.recordLog = [];
+  io.cassette.restoredRecording = state.cassette.recorded
+    ? fromBase64(state.cassette.recorded)
+    : null;
+  io.cassette.lastCycle = cpu.cycles; // don't let playClock leap on resume
 
   fdc.drives = [null, null, null, null];
   for (const entry of state.disks) {

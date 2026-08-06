@@ -4,6 +4,64 @@ All notable changes to the TRS-80 Model III emulator are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [semver](https://semver.org/).
 
+## [1.6.0] - 2026-08-06
+
+### Added
+
+- **A real cassette port.** MACHINE menu → "Insert .cas for real-time
+  CLOAD…" mounts a tape as pulses on port 0xFF, played against the CPU
+  clock while the ROM drives the motor relay — then you type `CLOAD`
+  (or `SYSTEM`) yourself, at 1500 baud or, with the `L` answer at
+  `Cass?`, at 500. `CSAVE` records through the same port and "Export
+  recorded tape (.cas)" downloads the result, so a program typed at
+  READY leaves the machine as a real tape. The port model (level bit,
+  pulse latch, rise/fall edge interrupts) and every timing constant
+  were measured from the ROM's own routines; acceptance tests round-trip
+  CSAVE→CLOAD through the real ROM at both speeds. Rewind included.
+- **DOS FORMAT.** The WD1793 implements WRITE TRACK: "Insert blank disk
+  in drive 1", boot TRSDOS 1.3, `FORMAT :1` — the real formatter writes
+  and verifies all 40 tracks ("00 Flawed Tracks"), and `COPY
+  file:0 TO :1` then fills the fresh disk. JV3 images rebuild their
+  bytes in place (exports stay truthful); JV1s format in place when the
+  geometry matches and promote to JV3 when it doesn't; READ ADDRESS now
+  serves real ID fields for FORMAT's verify pass.
+- **DMK disk images** mount, boot, write, and format alongside JV1/JV3
+  — IDAM pointer tables, double density and doubled-byte single
+  density, deleted address marks, CRCs recomputed on write. Proven by
+  booting TRSDOS from a generated DMK and DIRing it.
+- **Two working drives.** DOS in drive 0, data/programs disk in drive
+  1: `DIR :1` and cross-drive `COPY` are pinned by acceptance tests,
+  drive-1 mounting no longer wrongly suggests a RESET, and the Drives
+  menu explains the workflow.
+- **A line printer.** Ports 0xF8-0xFB answer "selected, ready", so
+  `LPRINT` and `LLIST` work instead of hanging the machine; the
+  printout survives reset like real paper, rides in save states, and
+  downloads as .txt from the new MACHINE-menu Printer section.
+- **Undocumented Z80 X/Y flags** (F bits 3/5) across the instruction
+  set — results for the ALU/rotates/shifts, CP's operand, high bytes
+  for 16-bit arithmetic, the tested value for BIT n,r, MEMPTR's high
+  byte for BIT n,(HL), IX+d for the indexed forms, the LDI/CPI-family
+  n mappings, A for SCF/CCF — with MEMPTR tracked where BIT can see it.
+- `parseCas` accepts the Model III 1500-baud 0x7F sync, so H-mode tapes
+  (including ones this emulator records) fast-load too.
+
+### Fixed
+
+- The page no longer shifts on load (CLS 0.11 → 0): an inline script
+  applies the saved screen size (and machine-case preference) before
+  first paint instead of after the module loads.
+- robots.txt exists, so the SPA catch-all stops serving HTML to robots
+  (1,089 parse errors in Lighthouse); a meta description and a `<main>`
+  landmark join it; dim status/menu text now meets WCAG 4.5:1.
+
+### Notes
+
+- This release was scoped as "v1.5.1 quick wins" until the five feature
+  adds joined it — new features make it a minor bump under semver,
+  hence 1.6.0.
+- A pulse tape mid-play is not carried by save states (re-inserting is
+  one click); the CSAVE recording is, as decoded bytes.
+
 ## [1.5.0] - 2026-07-17
 
 ### Added

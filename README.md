@@ -1,6 +1,6 @@
 # TRS-80 Model III Emulator
 
-A web-based TRS-80 Model III emulator, built with JavaScript and Vite, that boots the real 14K Model III ROM into genuine Level II BASIC on an emulated Z80 at 2.03 MHz — with one-click booting of real DOSes (TRSDOS 1.3, NEWDOS/80, LDOS 5.3.1, or your own .dsk), cassette (.cas) loading, dual WD1793 disk drives, a games/program library with 39 built-in titles, an in-app changelog and status bar, cassette-port sound, save states, touch input, and authentic keyboard and video behavior (64- and 32-column modes).
+A web-based TRS-80 Model III emulator, built with JavaScript and Vite, that boots the real 14K Model III ROM into genuine Level II BASIC on an emulated Z80 at 2.03 MHz — with one-click booting of real DOSes (TRSDOS 1.3, NEWDOS/80, LDOS 5.3.1, or your own .dsk), a real cassette port (CLOAD/CSAVE at 500 and 1500 baud, tape export), working two-drive workflows with DOS FORMAT onto blank disks, JV1/JV3/DMK disk images, a line printer with downloadable printout, a games/program library with 39 built-in titles, an in-app changelog and status bar, cassette-port sound, save states, touch input, undocumented Z80 X/Y flags, and authentic keyboard and video behavior (64- and 32-column modes).
 
 🌐 **Live Demo**: [https://trs80emu.netlify.app/](https://trs80emu.netlify.app/)
 
@@ -8,19 +8,19 @@ A web-based TRS-80 Model III emulator, built with JavaScript and Vite, that boot
 
 ## Current Status
 
-**Phase 6: Real ROM Boot** ✅ **COMPLETE**
+**v1.6.0 — the real-I/O release** (August 2026)
 
-The emulator now boots the real 14K Model III ROM into 48K cassette BASIC — exactly like pressing the orange reset button on a non-disk Model III. The app launches straight into the machine: answer `Cass?` and `Memory Size?` with ENTER and you're at the genuine Level II `READY` prompt, typing BASIC that executes in ROM on the emulated Z80 at 2.03 MHz, with the 30 Hz heartbeat interrupt driving the blinking cursor and clock. A full-screen mode, TRS-80/modern screen fonts, and adjustable screen sizes make it usable for real coding; the Phase 0–6 development consoles live in the View dropdown.
+The emulator boots the real 14K Model III ROM into 48K cassette BASIC — exactly like pressing the orange reset button — and by now the machine around that ROM is essentially complete: real DOSes boot from drive 0 and FORMAT blank disks in drive 1, the cassette port loads and saves real tapes in real time, LPRINT prints onto downloadable paper, and the Z80 models even its undocumented flag bits. Answer `Cass?` and `Memory Size?` with ENTER and you're at the genuine Level II `READY` prompt; the 30 Hz heartbeat interrupt drives the blinking cursor and clock. A full-screen mode, TRS-80/modern screen fonts, and adjustable screen sizes make it usable for real coding; the Phase 0–6 development consoles live in the View dropdown.
 
 ### ✅ Implemented Features
 
 - **Complete Z80 CPU Emulation**: Full instruction set implementation (252+ opcodes including CB, ED, DD, FD prefixes)
 - **Memory Management System**: 14K ROM, memory-mapped keyboard matrix (0x3800), 1K video RAM (0x3C00), 48K RAM — the real Model III memory map with ROM protection
-- **Cassette I/O System**: Tape loading/saving simulation, CLOAD/CSAVE operations, cassette motor control
+- **Cassette I/O System**: the real port-0xFF circuit — CLOAD and CSAVE work at both 500 and 1500 baud through pulse-level tape emulation, with the ROM's motor relay, edge interrupts, and pulse latch modeled from the ROM's own routines; plus instant fast-loading for convenience
 - **BASIC Program Execution**: ROM loading, program storage, CPU execution with ROM, CLOAD integration
 - **Video Display System**: 64×16 character text display with 128×48 pixel graphics mode, SET/RESET/POINT commands, CHR$() graphics characters
 - **Browser Test Console**: Interactive test runner for all phases with opcodes, assembly mnemonics, BASIC source code, and graphics display
-- **Comprehensive Test Suite**: 536 vitest tests across 31 files — unit coverage for the CPU (opcodes, flags, indexed ops, interrupts), memory, I/O, video, keyboard, FDC, sound synthesis, touch input, and disk/cassette formats, plus strict-mode acceptance tests that boot the real ROM headless (ROM boot, cassette fast-load, disk boot, real-DOS boot with DIR on TRSDOS/NEWDOS/LDOS, library programs, 32-column mode, save states)
+- **Comprehensive Test Suite**: 622 vitest tests across 41 files — unit coverage for the CPU (opcodes, flags incl. undocumented X/Y, indexed ops, interrupts), memory, I/O, video, keyboard, FDC (incl. WRITE TRACK), printer, sound synthesis, touch input, and disk/cassette formats (JV1/JV3/DMK, pulse codec), plus strict-mode acceptance tests that boot the real ROM headless (ROM boot, cassette fast-load AND real-time CSAVE→CLOAD round trips at both bauds, disk boot, real-DOS boot with DIR on TRSDOS/NEWDOS/LDOS, TRSDOS FORMAT of a blank disk with cross-drive COPY, DMK boot, LPRINT/LLIST, library programs, 32-column mode, save states)
 
 **July 2026 performance & platform pass** ✅ **COMPLETE**
 
@@ -35,20 +35,30 @@ The emulator now boots the real 14K Model III ROM into 48K cassette BASIC — ex
 - **Z80 fidelity**: DD/FD CB instructions now take their real 23/20 T-states and perform the undocumented result-copy-to-register; INT/NMI acknowledge bumps R
 - **Leaner app**: the emulator UI and the legacy phase consoles are separate modules (consoles load on demand); generated docs are no longer tracked in git
 
+**August 2026 real-I/O pass (v1.6.0)** ✅ **COMPLETE**
+
+- **A real cassette port**: `Insert .cas for real-time CLOAD…` mounts a tape as pulses on port 0xFF, played against the CPU clock while the ROM runs the motor — type `CLOAD` or `SYSTEM` yourself, at 1500 baud (default) or 500 (the `L` answer at `Cass?`); turbo is your fast-forward button. `CSAVE` records through the same port, and `Export recorded tape (.cas)` downloads what you saved — a program typed at the READY prompt now leaves the machine as a real tape file. Timing constants were measured from the ROM's own CSAVE (`scripts/probe-cassette-timing.js`); acceptance tests round-trip CSAVE→CLOAD through the real ROM at both bauds
+- **DOS FORMAT works**: the WD1793 implements WRITE TRACK — `Insert blank disk in drive 1`, boot TRSDOS, `FORMAT :1`, and the real formatter writes and verifies all 40 tracks (`00 Flawed Tracks`), then `COPY` puts files on the fresh disk. JV3 images rebuild in place, JV1s promote to JV3 when the new layout doesn't fit
+- **Two-drive workflow, proven**: DOS in drive 0, data/programs disk in drive 1 — `DIR :1` and cross-drive `COPY` are pinned by acceptance tests, and the Drives menu explains the pattern
+- **DMK disk images**: mount, boot, write, and format `.dmk` files (IDAM pointer tables, DD and doubled-byte SD, CRCs recomputed on write) — the third image format alongside JV1/JV3
+- **Line printer**: ports 0xF8-0xFB answer ready, `LPRINT`/`LLIST` land on an in-memory printout that survives reset like real paper, rides in save states, and downloads as `.txt` from the MACHINE menu
+- **Undocumented Z80 X/Y flags**: F bits 3/5 follow the real silicon (results, CP's operand, 16-bit high bytes, BIT via MEMPTR, the block-op mappings, SCF/CCF from A) — with MEMPTR tracked where `BIT n,(HL)` can see it
+- **Page hygiene**: robots.txt, meta description, a `<main>` landmark, WCAG-passing status-text contrast, and a pre-paint screen-size stamp that eliminates the layout shift on load
+
 **Phase 7: Storage & Library** ✅ **COMPLETE**
 
 - **.cas cassette loading**: BASIC and SYSTEM (machine-code) tapes fast-load from the MACHINE menu — drop in your own game tapes (e.g. Big Five titles from bigfivesoftware.com)
 - **Boot a real DOS**: MACHINE menu → Boot a DOS (drive 0) — TRSDOS 1.3 (Tandy, 1981), NEWDOS/80 v2 (Apparat), LDOS 5.3.1 (Logical Systems/MISOSYS), or a custom `.dsk`, fetched on demand and booted with one click; DIR and Disk BASIC work, because the FDC models the deleted data address marks DOS directories are verified with (JV3 DAM flags, JV1 directory-track synthesis, WRITE SECTOR a0 bit)
-- **Dual disk drives**: WD1793 FDC emulation (ports 0xF0-0xF4, NMI via 0xE4) with JV1/JV3 `.dsk` mounting — mount your own system disk in drive 0, games/data in drive 1, press RESET to boot
+- **Dual disk drives**: WD1793 FDC emulation (ports 0xF0-0xF4, NMI via 0xE4) with JV1/JV3/DMK mounting — system disk in drive 0 (RESET boots it), games/data disk in drive 1 (`DIR :1`), blank disks a DOS FORMAT away
 - **Program Library**: 39 built-in titles across five groups — Arcade (Super Nova, Galaxy Invasion, Flying Saucers, Sea Dragon, Time Trek, Invasion Force, City Defence, Scarfman, Cosmic Fighter, Meteor Mission 2, Defense Command, Armored Patrol, Eliminator, Tank Zone 2000, Rear Guard, Space Castle, Flip-Out), Christopherson (Android Nim, Bee Wary, Snake Eggs — the animated BASIC/ML hybrids, cassette-port sound included), Adventures (Adventureland, Pirate Adventure, Bedlam, Pyramid of Doom, Asylum, Asylum II, Deathmaze 5000, Labyrinth), BASIC type-ins (Hammurabi, Lunar Lander, Hurkle, Number Guess, Hunt the Wumpus, Acey Ducey, Bagels, Camel, Hangman), and Extras (OPUS-1, Super Star Trek — Ahl, 1978, public domain, pre-tokenized by the real ROM via `scripts/build-cas.js`) — loaded through a native /CMD, .cas/.3bn loader or turbo-typed into the real ROM, plus paste-BASIC-from-clipboard; see the LICENSE exceptions for sourcing and copyright status
 - **Full-window display**: the screen IS the page — Fill window, Original ratio (authentic 4:3 CRT proportion), or fixed 1×–4× sizes from the dev bar; the classic Tandy cabinet look survives as a MACHINE-menu toggle
 - See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the implementation map and extension guide
 
 ### 🚧 Planned Features (Future Phases)
 
-- **DOS FORMAT support** (WD1793 WRITE TRACK), DMK format
-- **Bit-level cassette input** (real CLOAD/CSAVE through port 0xFF; output/sound side is done)
-- **Printer** (0x37E8), **RS-232** (0xE8-0xEB)
+- **RS-232** (ports 0xE8-0xEB)
+- **Hi-res graphics board** (the optional Radio Shack 80-Grafix style add-on)
+- **ZEXALL in CI** (the X/Y flags are rule-tested; a full exerciser run would pin them exhaustively)
 
 ## Technology Stack
 
