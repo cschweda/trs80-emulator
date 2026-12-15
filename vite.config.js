@@ -59,6 +59,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "jsdom",
+    // The real-ROM integration tests (e.g. the 500-baud cassette round trip)
+    // run close to Vitest's 5s default; give them headroom.
+    testTimeout: 15000,
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
